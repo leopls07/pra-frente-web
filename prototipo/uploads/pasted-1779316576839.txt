@@ -1,0 +1,55 @@
+## 8 — Worker Service: consumer + processamento + notificação
+
+```
+No worker-service, implemente o consumidor e toda a lógica de processamento.
+Pacote base: br.com.fiapx.worker
+
+Crie:
+
+config/MinioConfig.java
+  - Mesma estrutura do api-service: @ConfigurationProperties + bean MinioClient
+
+config/RabbitMQConfig.java
+  - Mesma declaração de filas, exchange e bindings do api-service
+  - MessageConverter Jackson2JsonMessageConverter
+
+messaging/VideoProcessingMessage.java
+  - Record com: jobId (UUID), videoMinioKey (String),
+    userEmail (String), originalFilename (String)
+
+domain/VideoJobRepository.java
+  - JpaRepository<VideoJob, UUID>
+
+processing/MinioService.java
+  - downloadToTempFile(String key): Path
+    (baixa para /tmp/{uuid}/{filename})
+  - uploadZip(Path zipPath, String key): void
+  - cleanupTempDir(Path dir): void
+
+processing/VideoProcessingService.java
+  - process(VideoProcessingMessage msg): void
+    1. Atualiza job para PROCESSING
+    2. Baixa vídeo do MinIO para diretório temporário
+    3. Roda ffmpeg via ProcessBuilder:
+       ffmpeg -i {input} -vf fps=1 -y {tempDir}/frame_%04d.png
+    4. Compacta os frames em ZIP usando java.util.zip
+    5. Faz upload do ZIP no MinIO com key "zips/{jobId}/frames.zip"
+    6. Atualiza job para COMPLETED com zip_minio_key
+    7. Em qualquer exceção: atualiza para FAILED com error_message,
+       propaga a exceção para o RabbitMQ reprocessar
+
+messaging/VideoProcessingConsumer.java
+  - @RabbitListener na fila "video-processing"
+  - Chama VideoProcessingService.process()
+  - Em caso de falha após reprocessamento: chama NotificationService
+
+notification/NotificationService.java
+  - sendErrorNotification(String toEmail, String filename, String errorMessage): void
+  - Usa JavaMailSender com template de texto simples
+  - Assunto: "Erro ao processar seu vídeo: {filename}"
+
+Configure no application.yml o retry do RabbitMQ:
+  spring.rabbitmq.listener.simple.retry.enabled: true
+  max-attempts: 3
+  initial-interval: 2000ms
+```
