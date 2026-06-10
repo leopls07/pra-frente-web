@@ -45,6 +45,8 @@ export function periodRange(today: Date, id: PeriodId): [Date, Date] {
     case 'mes': return [startOfMonth(t), addMonths(startOfMonth(t), 1)];
     case 'mes_passado': return [addMonths(startOfMonth(t), -1), startOfMonth(t)];
     case '90d': return [addDays(t, -89), addDays(t, 1)];
+    case 'all': return [new Date(2000, 0, 1), addDays(t, 1)];
+    case 'custom': return [t, addDays(t, 1)]; // fallback; Dashboard overrides with customRange
   }
 }
 
@@ -56,6 +58,8 @@ export function prevRange(today: Date, id: PeriodId): [Date, Date] {
     case 'mes': return periodRange(today, 'mes_passado');
     case 'mes_passado': { const [s] = periodRange(today, 'mes_passado'); return [addMonths(s, -1), s]; }
     case '90d': { const [s] = periodRange(today, '90d'); return [addDays(s, -90), s]; }
+    case 'all': { const r = periodRange(today, 'all'); return r; } // no meaningful prev; Dashboard overrides
+    case 'custom': { const r = periodRange(today, 'custom'); return r; } // Dashboard overrides
   }
 }
 
@@ -84,6 +88,16 @@ export function shortGoalLabel(period: PeriodId): string {
   if (period === 'semana' || period === 'semana_passada') return 'da meta semanal';
   if (period === 'mes' || period === 'mes_passado') return 'da meta mensal';
   return 'da meta';
+}
+
+export function parseDateLocal(s: string): Date {
+  const [y, m, d] = s.split('-').map(Number);
+  return new Date(y, m - 1, d);
+}
+
+export function dateToDayStr(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
 export function toISOWithOffset(d: Date): string {

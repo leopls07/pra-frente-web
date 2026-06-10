@@ -69,4 +69,4 @@ export interface DetalhadoResponse {
   dias_meta_batida: number | null;
 }
 
-export type PeriodId = 'hoje' | 'semana' | 'semana_passada' | 'mes' | 'mes_passado' | '90d';
+export type PeriodId = 'hoje' | 'semana' | 'semana_passada' | 'mes' | 'mes_passado' | '90d' | 'all' | 'custom';

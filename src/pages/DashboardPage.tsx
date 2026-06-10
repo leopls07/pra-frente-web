@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuthStore } from '../store/useAuthStore';
 import { corridasApi, abastecimentosApi, metasApi } from '../services/api';
@@ -7,7 +7,7 @@ import { fmtBRL, fmtBRLShort, capitalize } from '../utils/format';
 import {
   periodRange, prevRange, fmtDateLong, fmtRange,
   labelGoalSpan, shortGoalLabel, toISOWithOffset,
-  DOW_LABELS, DOW_SHORT,
+  DOW_LABELS, DOW_SHORT, parseDateLocal, dateToDayStr, startOfDay,
 } from '../utils/date';
 import { Kpi } from '../components/ui/Kpi';
 import { DeltaBadge, deltaPct } from '../components/ui/DeltaBadge';
@@ -37,6 +37,7 @@ const PERIODS: { id: PeriodId; label: string; short: string }[] = [
   { id: 'mes', label: 'Este mês', short: 'Mês' },
   { id: 'mes_passado', label: 'Mês passado', short: 'Mês passado' },
   { id: '90d', label: 'Últimos 90 dias', short: '90 dias' },
+  { id: 'all', label: 'Todo período', short: 'Tudo' },
 ];
 
 function addDays(d: Date, n: number) { const x = new Date(d); x.setDate(x.getDate() + n); return x; }
@@ -82,13 +83,18 @@ function fuelDailySeries(items: Abastecimento[], range: [Date, Date]) {
 export function DashboardPage() {
   const { user } = useAuthStore();
   const navigate = useNavigate();
-  const [period, setPeriod] = useState<PeriodId>('mes');
+  const [period, setPeriod] = useState<PeriodId>('hoje');
+  const [customStart, setCustomStart] = useState('');
+  const [customEnd, setCustomEnd] = useState('');
+  const [customRange, setCustomRange] = useState<[Date, Date] | null>(null);
   const [corridas, setCorridas] = useState<Corrida[]>([]);
   const [abastecimentos, setAbastecimentos] = useState<Abastecimento[]>([]);
   const [meta, setMeta] = useState<Meta>({ metaDiaria: 0, diasTrabalhoSemana: 5, metaSemanal: 0, metaMensal: 0 });
   const [loading, setLoading] = useState(true);
+  const allDataLoadedRef = useRef(false);
 
   const today = useMemo(() => new Date(), []);
+  const todayStr = useMemo(() => dateToDayStr(today), [today]);
 
   useEffect(() => {
     async function load() {
@@ -113,8 +119,51 @@ export function DashboardPage() {
     load();
   }, [today]);
 
-  const [s, e] = useMemo(() => periodRange(today, period), [today, period]);
-  const [ps, pe] = useMemo(() => prevRange(today, period), [today, period]);
+  // Re-fetch all data when user selects 'all' or a custom range earlier than 90 days
+  useEffect(() => {
+    const ninetyDaysAgo = addDays(today, -90);
+    const needsFullFetch =
+      period === 'all' ||
+      (period === 'custom' && customRange && customRange[0] < ninetyDaysAgo);
+    if (!needsFullFetch || allDataLoadedRef.current) return;
+
+    let cancelled = false;
+    setLoading(true);
+    Promise.all([
+      corridasApi.listAll(),
+      abastecimentosApi.listAll(),
+    ]).then(([cRes, aRes]) => {
+      if (cancelled) return;
+      setCorridas(Array.isArray(cRes.data) ? cRes.data : []);
+      setAbastecimentos(Array.isArray(aRes.data) ? aRes.data : []);
+      allDataLoadedRef.current = true;
+    }).catch(console.error).finally(() => {
+      if (!cancelled) setLoading(false);
+    });
+    return () => { cancelled = true; };
+  }, [period, customRange, today]);
+
+  // Auto-apply custom range when both dates are valid
+  useEffect(() => {
+    if (!customStart || !customEnd || customEnd < customStart) return;
+    const s = startOfDay(parseDateLocal(customStart));
+    const e = addDays(startOfDay(parseDateLocal(customEnd)), 1);
+    setCustomRange([s, e]);
+  }, [customStart, customEnd]);
+
+  const [s, e] = useMemo((): [Date, Date] => {
+    if (period === 'custom' && customRange) return customRange;
+    return periodRange(today, period);
+  }, [today, period, customRange]);
+
+  const [ps, pe] = useMemo((): [Date, Date] => {
+    if (period === 'all') return [s, e]; // no meaningful prev; deltas show 0
+    if (period === 'custom' && customRange) {
+      const duration = customRange[1].getTime() - customRange[0].getTime();
+      return [new Date(customRange[0].getTime() - duration), customRange[0]];
+    }
+    return prevRange(today, period);
+  }, [today, period, s, e, customRange]);
 
   const cur = useMemo(() => aggregate(corridas, [s, e]), [corridas, s, e]);
   const curFuel = useMemo(() => aggregate(abastecimentos, [s, e]), [abastecimentos, s, e]);
@@ -144,8 +193,10 @@ export function DashboardPage() {
   const byDow = useMemo(() => {
     const sums = [0, 0, 0, 0, 0, 0, 0];
     const counts = [0, 0, 0, 0, 0, 0, 0];
-    const days = [0, 0, 0, 0, 0, 0, 0];
-    for (let i = 0; i < series.length; i++) days[series[i].date.getDay()]++;
+    const workedDays = [0, 0, 0, 0, 0, 0, 0];
+    for (const d of series) {
+      if (d.n > 0) workedDays[d.date.getDay()]++;
+    }
     for (const c of cur.items as Corrida[]) {
       const dow = new Date(c.data).getDay();
       sums[dow] += c.valor;
@@ -154,7 +205,7 @@ export function DashboardPage() {
     return sums.map((sum, i) => ({
       label: DOW_SHORT[i],
       full: DOW_LABELS[i],
-      value: days[i] > 0 ? sum / days[i] : 0,
+      value: workedDays[i] > 0 ? sum / workedDays[i] : 0,
       total: sum,
       count: counts[i],
     }));
@@ -222,7 +273,9 @@ export function DashboardPage() {
     );
   }
 
-  const currentLabel = PERIODS.find((p) => p.id === period)!.label;
+  const currentLabel = period === 'custom'
+    ? (customRange ? fmtRange(customRange[0], customRange[1]) : 'Período personalizado')
+    : (PERIODS.find((p) => p.id === period)?.label ?? 'Período');
 
   return (
     <>
@@ -239,19 +292,68 @@ export function DashboardPage() {
       </header>
 
       {/* Period filter */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: 18 }}>
-        <div className="period-bar">
-          {PERIODS.map((p) => (
-            <button key={p.id} className={period === p.id ? 'active' : ''} onClick={() => setPeriod(p.id)}>
-              {p.short}
+      <div style={{ marginBottom: 18 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+          <div className="period-bar" style={{ flexWrap: 'wrap' }}>
+            {PERIODS.map((p) => (
+              <button key={p.id} className={period === p.id ? 'active' : ''} onClick={() => setPeriod(p.id)}>
+                {p.short}
+              </button>
+            ))}
+            <button
+              className={period === 'custom' ? 'active' : ''}
+              style={{ display: 'flex', alignItems: 'center', gap: 5 }}
+              onClick={() => {
+                if (!customStart) {
+                  setCustomStart(dateToDayStr(addDays(today, -30)));
+                  setCustomEnd(todayStr);
+                }
+                setPeriod('custom');
+              }}
+            >
+              <Icon name="calendar" size={13} />
+              Personalizado
             </button>
-          ))}
+          </div>
+          <div style={{ fontSize: 12, color: 'var(--text-2)', display: 'flex', alignItems: 'center', gap: 6 }}>
+            <Icon name="calendar" size={14} />
+            {period === 'all' ? 'Todo período' : fmtRange(s, e)}
+            {period !== 'all' && (
+              <span style={{ color: 'var(--text-3)' }}>·  vs.  {fmtRange(ps, pe)}</span>
+            )}
+          </div>
         </div>
-        <div style={{ fontSize: 12, color: 'var(--text-2)', display: 'flex', alignItems: 'center', gap: 6 }}>
-          <Icon name="calendar" size={14} />
-          {fmtRange(s, e)}
-          <span style={{ color: 'var(--text-3)' }}>·  vs.  {fmtRange(ps, pe)}</span>
-        </div>
+
+        {period === 'custom' && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 10, padding: '10px 14px', background: 'var(--bg-2)', borderRadius: 10, flexWrap: 'wrap' }}>
+            <Icon name="calendar" size={14} color="var(--text-2)" />
+            <input
+              type="date"
+              value={customStart}
+              max={customEnd || todayStr}
+              onChange={(e) => setCustomStart(e.target.value)}
+              style={{ padding: '6px 10px', border: '1px solid var(--border)', borderRadius: 8, fontSize: 13, outline: 'none', background: 'var(--card)', color: 'var(--text)' }}
+              onFocus={(e) => (e.target.style.borderColor = 'var(--primary)')}
+              onBlur={(e) => (e.target.style.borderColor = 'var(--border)')}
+            />
+            <span style={{ color: 'var(--text-3)', fontSize: 13 }}>→</span>
+            <input
+              type="date"
+              value={customEnd}
+              min={customStart || undefined}
+              max={todayStr}
+              onChange={(e) => setCustomEnd(e.target.value)}
+              style={{ padding: '6px 10px', border: '1px solid var(--border)', borderRadius: 8, fontSize: 13, outline: 'none', background: 'var(--card)', color: 'var(--text)' }}
+              onFocus={(e) => (e.target.style.borderColor = 'var(--primary)')}
+              onBlur={(e) => (e.target.style.borderColor = 'var(--border)')}
+            />
+            {customRange && (
+              <span style={{ fontSize: 12, color: 'var(--text-2)' }}>
+                {Math.round((customRange[1].getTime() - customRange[0].getTime()) / 86400000)} dias
+              </span>
+            )}
+          </div>
+        )}
       </div>
 
       {/* KPI row */}
